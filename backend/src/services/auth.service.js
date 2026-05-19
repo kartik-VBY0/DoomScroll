@@ -11,6 +11,7 @@ function buildAuthPayload(user) {
       id: user.id,
       email: user.email,
       username: user.username,
+      avatarUrl: user.avatar_url || null,
       createdAt: user.created_at,
     },
     token: signToken({ userId: user.id }),
@@ -119,6 +120,7 @@ exports.getCurrentUser = async (userId) => {
     id: user.id,
     email: user.email,
     username: user.username,
+    avatarUrl: user.avatar_url || null,
     createdAt: user.created_at,
   };
 };

@@ -1,22 +1,141 @@
 .page {
+  position: relative;
   min-height: 100vh;
   padding: 2.5rem clamp(1.2rem, 3vw, 3rem) 4rem;
   display: grid;
   gap: 2rem;
-  background: radial-gradient(circle at 18% 15%, rgba(123, 210, 255, 0.18), transparent 48%),
-    radial-gradient(circle at 80% 10%, rgba(255, 109, 160, 0.12), transparent 55%),
+  background:
+    radial-gradient(circle at 12% 20%, rgba(90, 150, 255, 0.25), transparent 45%),
+    radial-gradient(circle at 85% 18%, rgba(156, 95, 255, 0.2), transparent 50%),
+    radial-gradient(circle at 85% 78%, rgba(85, 120, 255, 0.22), transparent 48%),
     #070b1b;
   color: #e8f1ff;
+  overflow: hidden;
+}
+
+.glowTop,
+.glowRight {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 999px;
+  filter: blur(70px);
+  z-index: 0;
+}
+
+.glowTop {
+  width: 420px;
+  height: 420px;
+  top: -180px;
+  left: 18%;
+  background: linear-gradient(120deg, #3fb3ff, #7b6dff 52%, #ff6fa4);
+  opacity: 0.16;
+}
+
+.glowRight {
+  width: 380px;
+  height: 380px;
+  right: -140px;
+  top: 160px;
+  background: linear-gradient(140deg, #5a73ff, #9b6bff 55%, #3fb3ff);
+  opacity: 0.18;
 }
 
 .headerCard {
-  border-radius: 24px;
-  padding: 1.6rem 1.9rem;
-  background: linear-gradient(140deg, rgba(16, 22, 45, 0.96), rgba(7, 10, 27, 0.96));
-  border: 1px solid rgba(168, 206, 248, 0.14);
-  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.35);
+  position: relative;
+  border-radius: 22px;
+  padding: 1.6rem 2rem;
+  background: linear-gradient(140deg, rgba(13, 18, 38, 0.95), rgba(6, 8, 22, 0.98));
+  border: 1px solid rgba(140, 170, 230, 0.22);
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.4);
   display: grid;
-  gap: 0.5rem;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: center;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.headerAura {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 68% 45%, rgba(140, 90, 255, 0.32), transparent 45%),
+    radial-gradient(circle at 90% 120%, rgba(90, 150, 255, 0.2), transparent 55%);
+  opacity: 0.8;
+  pointer-events: none;
+}
+
+.avatarWrap {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+}
+
+.avatarLabel {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.avatarInput {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.avatarRing {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 2px solid rgba(116, 205, 255, 0.6);
+  box-shadow: 0 0 24px rgba(88, 170, 255, 0.5), inset 0 0 12px rgba(130, 210, 255, 0.4);
+}
+
+.avatarCircle {
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-space-grotesk), sans-serif;
+  font-size: 1.8rem;
+  font-weight: 700;
+  color: #ecf5ff;
+  background: radial-gradient(circle at 30% 30%, #4fd0ff, #2f4f9e 55%, #1a1d3b);
+  box-shadow: inset 0 0 0 1px rgba(190, 225, 255, 0.45);
+  overflow: hidden;
+}
+
+.avatarImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.avatarBadge {
+  position: absolute;
+  right: -4px;
+  bottom: -6px;
+  padding: 0.2rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(10, 16, 34, 0.9);
+  border: 1px solid rgba(120, 170, 240, 0.35);
+  font-family: var(--font-sora), sans-serif;
+  font-size: 0.65rem;
+  color: #e7f0ff;
+}
+
+.headerInfo {
+  display: grid;
+  gap: 0.35rem;
+  z-index: 1;
 }
 
 .eyebrow {
@@ -29,20 +148,83 @@
 
 .username {
   font-family: var(--font-space-grotesk), sans-serif;
-  font-size: clamp(2rem, 4vw, 3rem);
+  font-size: clamp(2rem, 4vw, 2.8rem);
   letter-spacing: 0.02em;
   margin: 0;
 }
 
-.meta {
+.bio {
   font-family: var(--font-sora), sans-serif;
-  font-size: 0.95rem;
+  font-size: 0.92rem;
   color: rgba(202, 224, 255, 0.7);
+}
+
+.uploadError {
+  font-family: var(--font-sora), sans-serif;
+  font-size: 0.8rem;
+  color: #ff9db7;
+}
+
+.metaRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.2rem;
+  margin-top: 0.45rem;
+  font-family: var(--font-sora), sans-serif;
+  font-size: 0.85rem;
+  color: rgba(212, 228, 255, 0.8);
+}
+
+.metaItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.metaIcon {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  color: rgba(174, 208, 255, 0.9);
+}
+
+.metaIcon svg {
+  width: 18px;
+  height: 18px;
 }
 
 .gridSection {
   display: grid;
   gap: 1rem;
+  z-index: 1;
+}
+
+.sectionTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-family: var(--font-sora), sans-serif;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #dfeaff;
+}
+
+.sectionTitle h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.sectionIcon {
+  width: 18px;
+  height: 18px;
+  color: #9bc4ff;
+}
+
+.sectionIcon svg {
+  width: 18px;
+  height: 18px;
 }
 
 .stateCard {
@@ -77,11 +259,45 @@
   box-shadow: 0 16px 30px rgba(0, 0, 0, 0.35);
 }
 
+.reelMedia {
+  position: relative;
+}
+
 .reelVideo {
   width: 100%;
   height: 230px;
   object-fit: cover;
   background: #05070f;
+}
+
+.reelDuration {
+  position: absolute;
+  left: 0.6rem;
+  bottom: 0.6rem;
+  padding: 0.2rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(8, 12, 24, 0.65);
+  border: 1px solid rgba(160, 195, 255, 0.3);
+  font-family: var(--font-sora), sans-serif;
+  font-size: 0.7rem;
+  color: #e8f2ff;
+}
+
+.moreButton {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  border: 0;
+  border-radius: 999px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  background: rgba(10, 14, 28, 0.55);
+  color: #e8f2ff;
+  font-family: var(--font-sora), sans-serif;
+  font-size: 1rem;
+  cursor: pointer;
 }
 
 .deleteButton {
@@ -116,10 +332,17 @@
   font-family: var(--font-sora), sans-serif;
   font-size: 0.85rem;
   color: rgba(225, 238, 255, 0.78);
+  display: grid;
+  gap: 0.35rem;
 }
 
 .reelCaption p {
   margin: 0;
+}
+
+.reelDate {
+  font-size: 0.72rem;
+  color: rgba(170, 195, 230, 0.75);
 }
 
 @media (max-width: 1200px) {
@@ -129,6 +352,14 @@
 }
 
 @media (max-width: 900px) {
+  .headerCard {
+    grid-template-columns: 1fr;
+  }
+
+  .avatarWrap {
+    justify-self: flex-start;
+  }
+
   .reelGrid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

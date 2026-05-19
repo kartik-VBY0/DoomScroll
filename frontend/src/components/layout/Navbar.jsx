@@ -14,6 +14,7 @@ export default function Navbar() {
   const menuRef = useRef(null);
   const profileHref = user?.id ? `/profile/${user.id}` : "/profile";
   const profileInitial = user?.username?.[0]?.toUpperCase() || "U";
+  const avatarUrl = user?.avatarUrl || user?.avatar_url || null;
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -78,10 +79,34 @@ export default function Navbar() {
           </Link>
         ) : null}
         <button type="button" className={styles.btnSoft} onClick={handleDownloadReel}>
-          Download Reel
+          <span className={styles.btnLabel}>Download Reel</span>
+          <span className={styles.btnIcon} aria-hidden="true">
+            <svg viewBox="0 0 24 24" role="img" focusable="false">
+              <path
+                d="M12 4.5v10.5m0 0 4-4m-4 4-4-4M5 19.5h14"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </span>
         </button>
         <Link href="/upload" className={styles.btnPrimary}>
-          Upload Reel
+          <span className={styles.btnLabel}>Upload Reel</span>
+          <span className={styles.btnIcon} aria-hidden="true">
+            <svg viewBox="0 0 24 24" role="img" focusable="false">
+              <path
+                d="M12 19.5V9m0 0 4 4m-4-4-4 4M5 4.5h14"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </span>
         </Link>
         {isAuthenticated ? (
           <div className={styles.profileMenu} ref={menuRef}>
@@ -93,7 +118,13 @@ export default function Navbar() {
               aria-haspopup="menu"
               aria-label="Open profile menu"
             >
-              <span className={styles.avatarCircle}>{profileInitial}</span>
+              <span className={styles.avatarCircle}>
+                {avatarUrl ? (
+                  <img src={avatarUrl} alt={`${user?.username || "User"} avatar`} className={styles.avatarImage} />
+                ) : (
+                  profileInitial
+                )}
+              </span>
             </button>
             {isMenuOpen ? (
               <div className={styles.dropdown} role="menu">

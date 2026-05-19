@@ -227,6 +227,9 @@ export default function HomePage() {
     <main className={styles.page}>
       <div className={styles.glowTop} />
       <div className={styles.glowBottom} />
+      <div className={styles.orbLeft} />
+      <div className={styles.orbRight} />
+      <div className={styles.starfield} />
 
       <section className={styles.viewerSection}>
         {renderState ? (
