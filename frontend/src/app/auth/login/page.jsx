@@ -1,136 +1,124 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
 
 import useAuth from "@/hooks/useAuth";
-import { setAuthState } from "@/store/authStore";
+import AuthLayout, { GOOGLE_NEXT_KEY, GoogleButton, safeNext } from "@/components/auth/AuthLayout";
+import styles from "@/components/auth/auth.module.css";
+import Button from "@/components/ui/Button";
+import { Input } from "@/components/ui/Field";
+import Spinner from "@/components/ui/Spinner";
 
-function LoginPageContent() {
+const GOOGLE_ERRORS = {
+  access_denied: "Google sign-in was cancelled.",
+  oauth_failed: "Google sign-in failed. Please try again.",
+};
+
+function LoginContent() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const { fetchMe, login, isLoading } = useAuth();
+  const params = useSearchParams();
+  const { login, exchangeGoogleCode, isLoading, isAuthenticated, isReady } = useAuth();
+  const next = safeNext(params.get("next"));
+  const code = params.get("code");
+  const oauthError = params.get("error");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [error, setError] = useState(oauthError ? GOOGLE_ERRORS[oauthError] || oauthError : "");
+  const exchangedRef = useRef(false);
 
+  // Google redirects back with a one-time ?code= that is swapped for a session.
   useEffect(() => {
-    const token = searchParams.get("token");
-    if (!token) return;
-
-    const email = searchParams.get("email");
-    const username = searchParams.get("username");
-    const id = searchParams.get("id");
-
-    setAuthState({
-      token,
-      user: {
-        id: id || null,
-        email: email || null,
-        username: username || null,
-      },
-    });
-
-    if (fetchMe) {
-      fetchMe().catch(() => null);
-    }
-
-    router.replace("/");
-  }, [fetchMe, router, searchParams]);
-
-  const handleGoogleSignIn = () => {
-    const oauthUrl =
-      process.env.NEXT_PUBLIC_GOOGLE_AUTH_URL || `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000"}/api/auth/google`;
-    if (!oauthUrl) {
-      setError("Google sign-in is not configured yet. Set NEXT_PUBLIC_GOOGLE_AUTH_URL to enable it.");
-      return;
-    }
-
-    window.location.href = oauthUrl;
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-    setError("");
-
+    if (!code || exchangedRef.current) return;
+    exchangedRef.current = true;
+    let target = "/";
     try {
-      await login({ email, password });
-      router.push("/");
+      target = safeNext(sessionStorage.getItem(GOOGLE_NEXT_KEY));
+      sessionStorage.removeItem(GOOGLE_NEXT_KEY);
+    } catch {
+      /* storage unavailable */
+    }
+    exchangeGoogleCode(code)
+      .then(() => router.replace(target))
+      .catch((err) => {
+        setError(err?.message || "Google sign-in failed. Please try again.");
+        router.replace("/auth/login");
+      });
+  }, [code, exchangeGoogleCode, router]);
+
+  // Already signed in (e.g. opened /auth/login in a new tab).
+  useEffect(() => {
+    if (isReady && isAuthenticated && !code) router.replace(next);
+  }, [isReady, isAuthenticated, code, next, router]);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError("");
+    try {
+      await login({ email: email.trim(), password });
+      router.replace(next);
     } catch (err) {
-      setError(err.message || "Unable to sign in");
+      setError(err.message || "Unable to log in");
     }
   };
+
+  if (code && !error) return <Spinner center />;
 
   return (
-    <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: "1rem" }}>
-      <form
-        onSubmit={handleSubmit}
-        style={{
-          width: "100%",
-          maxWidth: 420,
-          display: "grid",
-          gap: "0.75rem",
-          padding: "1rem",
-          borderRadius: 12,
-          border: "1px solid #2b385f",
-          background: "#0d1428",
-        }}
-      >
-        <h1>Sign In</h1>
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          style={{
-            padding: "0.65rem",
-            borderRadius: 999,
-            border: "1px solid #344671",
-            background: "#111b34",
-            color: "#eef4ff",
-            fontWeight: 600,
-            cursor: "pointer",
-          }}
-        >
-          Continue with Google
-        </button>
-        <p style={{ opacity: 0.8, fontSize: "0.9rem" }}>or sign in with email</p>
-        <input
-          type="email"
-          value={email}
-          onChange={(event) => setEmail(event.target.value)}
-          placeholder="Email"
-          required
-          style={{ padding: "0.65rem", borderRadius: 8, border: "1px solid #344671", background: "#111b34", color: "#eef4ff" }}
-        />
-        <input
-          type="password"
-          value={password}
-          onChange={(event) => setPassword(event.target.value)}
-          placeholder="Password"
-          required
-          style={{ padding: "0.65rem", borderRadius: 8, border: "1px solid #344671", background: "#111b34", color: "#eef4ff" }}
-        />
-        {error ? <p style={{ color: "#ff8ca4" }}>{error}</p> : null}
-        <button
-          type="submit"
-          disabled={isLoading}
-          style={{ padding: "0.65rem", border: 0, borderRadius: 999, fontWeight: 700, cursor: "pointer" }}
-        >
-          {isLoading ? "Signing in..." : "Sign In"}
-        </button>
-        <p style={{ fontSize: "0.92rem" }}>
-          New here? <Link href="/auth/signup">Create an account</Link>
-        </p>
+    <AuthLayout
+      title="Welcome back"
+      subtitle="Log in to like, comment and follow creators."
+      footer={
+        <>
+          Don&apos;t have an account?{" "}
+          <Link href={next === "/" ? "/auth/signup" : `/auth/signup?next=${encodeURIComponent(next)}`}>Sign up</Link>
+        </>
+      }
+    >
+      <div data-reveal>
+        <GoogleButton next={next} disabled={isLoading} />
+      </div>
+      <div className={styles.divider} data-reveal>
+        or
+      </div>
+      <form className={styles.form} onSubmit={submit} data-reveal>
+        <Input type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" aria-label="Email" required />
+        <div className={styles.passwordWrap}>
+          <Input
+            type={showPw ? "text" : "password"}
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Password"
+            aria-label="Password"
+            required
+          />
+          {password ? (
+            <button type="button" className={styles.showBtn} onClick={() => setShowPw((v) => !v)}>
+              {showPw ? "Hide" : "Show"}
+            </button>
+          ) : null}
+        </div>
+        {error ? (
+          <p className={styles.error} role="alert">
+            {error}
+          </p>
+        ) : null}
+        <Button type="submit" variant="primary" size="lg" block pill loading={isLoading}>
+          Log in
+        </Button>
       </form>
-    </main>
+    </AuthLayout>
   );
 }
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<main style={{ minHeight: "100vh" }} />}>
-      <LoginPageContent />
+    <Suspense fallback={<Spinner center />}>
+      <LoginContent />
     </Suspense>
   );
 }

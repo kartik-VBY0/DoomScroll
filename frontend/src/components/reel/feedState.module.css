@@ -1,0 +1,90 @@
+.wrap {
+  position: relative;
+  height: 100dvh;
+  display: grid;
+  place-items: center;
+}
+
+.header {
+  position: absolute;
+  top: 34px;
+  left: 50%;
+  translate: -50% 0;
+  z-index: 2;
+}
+
+.skeleton {
+  position: relative;
+  height: min(calc(100dvh - 36px), 920px);
+  aspect-ratio: 9 / 16;
+  border-radius: 26px;
+  overflow: hidden;
+  background: #ececf2;
+  box-shadow: var(--shadow-lg);
+}
+
+.shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 20%, rgba(255, 255, 255, 0.6) 40%, transparent 60%);
+  background-size: 220% 100%;
+  animation: shimmer 1.5s linear infinite;
+}
+
+@keyframes shimmer {
+  from {
+    background-position-x: 120%;
+  }
+  to {
+    background-position-x: -120%;
+  }
+}
+
+.skelInfo {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  bottom: 24px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.skelAvatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #dcdce4;
+}
+
+.skelLine {
+  height: 12px;
+  border-radius: 6px;
+  background: #dcdce4;
+}
+
+.card {
+  width: min(92%, 440px);
+  border-radius: var(--radius-xl);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(20px);
+  box-shadow: var(--shadow-lg);
+}
+
+@media (max-width: 767px) {
+  .wrap {
+    height: calc(100dvh - var(--bottom-nav-h) - env(safe-area-inset-bottom));
+  }
+
+  .header {
+    top: calc(12px + env(safe-area-inset-top));
+  }
+
+  .skeleton {
+    height: 100%;
+    width: 100%;
+    aspect-ratio: auto;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}

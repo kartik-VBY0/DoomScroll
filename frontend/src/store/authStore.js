@@ -1,71 +1,72 @@
+/**
+ * Auth state shared by every component (via useSyncExternalStore in useAuth).
+ * Persists to localStorage and stays in sync across tabs.
+ */
 const STORAGE_KEY = "authState";
+const EMPTY = Object.freeze({ user: null, token: null });
 
-let state = {
-  user: null,
-  token: null,
-};
+let state = EMPTY;
+let loaded = false;
+const listeners = new Set();
 
-function notifyAuthStateChange() {
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event("authStateChanged"));
+function read() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return EMPTY;
+    const parsed = JSON.parse(raw);
+    return { user: parsed.user || null, token: parsed.token || null };
+  } catch {
+    return EMPTY;
   }
 }
 
-export function loadAuthState() {
-  if (typeof window === "undefined") {
-    return state;
-  }
+function emit() {
+  listeners.forEach((listener) => listener());
+}
 
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return state;
-    const parsed = JSON.parse(raw);
-    state = {
-      user: parsed.user || null,
-      token: parsed.token || null,
-    };
-    if (state.token) {
-      localStorage.setItem("authToken", state.token);
+function ensureLoaded() {
+  if (loaded || typeof window === "undefined") return;
+  loaded = true;
+  state = read();
+  localStorage.removeItem("authToken"); // legacy key
+  window.addEventListener("storage", (event) => {
+    if (event.key === STORAGE_KEY) {
+      state = read();
+      emit();
     }
-    return state;
-  } catch (error) {
-    return state;
-  }
+  });
 }
 
 export function getAuthState() {
+  ensureLoaded();
   return state;
 }
 
-export function setAuthState(nextState) {
-  state = {
-    user: nextState.user || null,
-    token: nextState.token || null,
-  };
+export const loadAuthState = getAuthState;
+export const getServerAuthState = () => EMPTY;
 
-  if (typeof window !== "undefined") {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    if (state.token) {
-      localStorage.setItem("authToken", state.token);
-    } else {
-      localStorage.removeItem("authToken");
-    }
-  }
+export function subscribeAuth(listener) {
+  ensureLoaded();
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
 
-  notifyAuthStateChange();
-
+export function setAuthState(next) {
+  state = { user: next.user || null, token: next.token || null };
+  if (typeof window !== "undefined") localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  emit();
   return state;
+}
+
+/** Merge fields into the current user (e.g. after editing the profile). */
+export function patchAuthUser(fields) {
+  if (!state.user) return state;
+  return setAuthState({ token: state.token, user: { ...state.user, ...fields } });
 }
 
 export function clearAuthState() {
-  state = { user: null, token: null };
-
-  if (typeof window !== "undefined") {
-    localStorage.removeItem(STORAGE_KEY);
-    localStorage.removeItem("authToken");
-  }
-
-  notifyAuthStateChange();
-
+  state = EMPTY;
+  if (typeof window !== "undefined") localStorage.removeItem(STORAGE_KEY);
+  emit();
   return state;
 }

@@ -1,393 +1,324 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 
-import { API_BASE_URL } from "@/lib/constants";
 import useAuth from "@/hooks/useAuth";
-import { loadAuthState } from "@/store/authStore";
+import { apiRequest, uploadToCloudinary } from "@/lib/api";
+import { formatDuration, reelHref } from "@/lib/format";
+import { gsap, useGSAP } from "@/lib/gsap";
+import { toast } from "@/store/toastStore";
+import Button from "@/components/ui/Button";
+import { Field, Input } from "@/components/ui/Field";
+import Icon from "@/components/ui/Icon";
+import Spinner from "@/components/ui/Spinner";
 import styles from "./page.module.css";
+
+const MAX_BYTES = 100 * 1024 * 1024;
+const MAX_SECONDS = 90;
+const TYPES = ["video/mp4", "video/quicktime"];
+const CATEGORIES = ["", "comedy", "music", "dance", "travel", "food", "sports", "art", "tech", "fashion"];
+const CAPTION_MAX = 2200;
+
+/** Reads duration and dimensions from a local video file. */
+function probeVideo(url) {
+  return new Promise((resolve, reject) => {
+    const v = document.createElement("video");
+    v.preload = "metadata";
+    v.muted = true;
+    v.onloadedmetadata = () => resolve({ duration: v.duration, width: v.videoWidth, height: v.videoHeight });
+    v.onerror = () => reject(new Error("This file can't be read as a video."));
+    v.src = url;
+  });
+}
+
+const normalizeTag = (t) =>
+  t
+    .trim()
+    .replace(/^#/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, "");
 
 export default function UploadPage() {
   const router = useRouter();
-  const { isAuthenticated } = useAuth();
-  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
+  const { isAuthenticated, isReady } = useAuth();
   const inputRef = useRef(null);
+  const rootRef = useRef(null);
+
   const [file, setFile] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState("");
-  const [isDragging, setIsDragging] = useState(false);
+  const [preview, setPreview] = useState(null); // { url, duration, width, height }
+  const [dragging, setDragging] = useState(false);
   const [title, setTitle] = useState("");
   const [caption, setCaption] = useState("");
-  const [category, setCategory] = useState("visual");
-  const [selectedTags, setSelectedTags] = useState([]);
-  const [customTag, setCustomTag] = useState("");
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  const [category, setCategory] = useState("");
+  const [tags, setTags] = useState([]);
+  const [tagDraft, setTagDraft] = useState("");
+  const [phase, setPhase] = useState("idle"); // idle | uploading | publishing | done
   const [progress, setProgress] = useState(0);
-  const [isUploading, setIsUploading] = useState(false);
-
-  const suggestedTags = useMemo(() => ["#neon", "#cityscape", "#loop", "#ambient"], []);
-  const availableTags = useMemo(() => {
-    const unique = new Set([...suggestedTags, ...selectedTags]);
-    return Array.from(unique);
-  }, [selectedTags, suggestedTags]);
+  const [error, setError] = useState("");
+  const [published, setPublished] = useState(null);
 
   useEffect(() => {
-    const { token } = loadAuthState();
-    if (!token) {
-      router.replace(`/auth/login?next=${encodeURIComponent("/upload")}`);
-      return;
-    }
-    setIsCheckingAuth(false);
-  }, [router]);
+    if (isReady && !isAuthenticated) router.replace(`/auth/login?next=${encodeURIComponent("/upload")}`);
+  }, [isReady, isAuthenticated, router]);
 
-  useEffect(() => {
-    if (isCheckingAuth) return;
-    if (!isAuthenticated) {
-      router.replace(`/auth/login?next=${encodeURIComponent("/upload")}`);
-    }
-  }, [isAuthenticated, isCheckingAuth, router]);
+  useEffect(() => () => preview && URL.revokeObjectURL(preview.url), [preview]);
 
-  useEffect(() => {
-    if (!file) {
-      setPreviewUrl("");
-      return undefined;
-    }
+  useGSAP(
+    () => {
+      gsap.from("[data-reveal]", { y: 24, opacity: 0, stagger: 0.08, duration: 0.8 });
+    },
+    { scope: rootRef, dependencies: [isReady && isAuthenticated] }
+  );
 
-    const objectUrl = URL.createObjectURL(file);
-    setPreviewUrl(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [file]);
+  const busy = phase === "uploading" || phase === "publishing";
 
-  const handleBrowse = () => {
-    inputRef.current?.click();
-  };
-
-  const handleFileSelect = (nextFile) => {
+  const pickFile = async (next) => {
     setError("");
-    setSuccess("");
-    if (!nextFile) return;
-
-    const allowedTypes = ["video/mp4", "video/quicktime"];
-    const maxSize = 100 * 1024 * 1024;
-
-    if (!allowedTypes.includes(nextFile.type)) {
-      setError("Only MP4 or MOV files are allowed.");
-      return;
-    }
-
-    if (nextFile.size > maxSize) {
-      setError("Video must be smaller than 100MB.");
-      return;
-    }
-
-    setFile(nextFile);
-  };
-
-  const handleInputChange = (event) => {
-    const nextFile = event.target.files?.[0];
-    handleFileSelect(nextFile);
-  };
-
-  const handleDrop = (event) => {
-    event.preventDefault();
-    setIsDragging(false);
-    const nextFile = event.dataTransfer.files?.[0];
-    handleFileSelect(nextFile);
-  };
-
-  const toggleTag = (tag) => {
-    setSelectedTags((current) =>
-      current.includes(tag) ? current.filter((item) => item !== tag) : [...current, tag]
-    );
-  };
-
-  const normalizeTag = (value) => {
-    const trimmed = value.trim();
-    if (!trimmed) return "";
-    const safe = trimmed.replace(/\s+/g, "-");
-    return safe.startsWith("#") ? safe : `#${safe}`;
-  };
-
-  const addCustomTag = () => {
-    const nextTag = normalizeTag(customTag);
-    if (!nextTag) return;
-
-    setSelectedTags((current) => (current.includes(nextTag) ? current : [...current, nextTag]));
-    setCustomTag("");
-  };
-
-  const validateForm = () => {
-    if (!file) {
-      return "Please add a video file.";
-    }
-    if (!title.trim()) {
-      return "Please enter a reel title.";
-    }
-    if (caption.trim().length > 300) {
-      return "Caption should be 300 characters or less.";
-    }
-    return "";
-  };
-
-  const uploadReel = async () => {
-    const validationError = validateForm();
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
-
-    setError("");
-    setSuccess("");
-    setProgress(0);
-    setIsUploading(true);
-
-    const formData = new FormData();
-    formData.append("video", file);
-    formData.append("caption", caption.trim());
-    formData.append("title", title.trim());
-    formData.append("category", category);
-    formData.append("tags", selectedTags.join(","));
-
-    const token = typeof window !== "undefined" ? localStorage.getItem("authToken") : null;
-
-    await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", `${API_BASE_URL}/api/videos`);
-
-      if (token) {
-        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
-      }
-
-      xhr.upload.addEventListener("progress", (event) => {
-        if (!event.lengthComputable) return;
-        const percent = Math.round((event.loaded / event.total) * 100);
-        setProgress(percent);
-      });
-
-      xhr.addEventListener("load", () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          resolve();
-          return;
-        }
-
-        let message = "Upload failed";
-        try {
-          const payload = JSON.parse(xhr.responseText || "{}");
-          message = payload.message || message;
-        } catch (parseError) {
-          // keep fallback message
-        }
-        reject(new Error(message));
-      });
-
-      xhr.addEventListener("error", () => reject(new Error("Upload failed")));
-      xhr.send(formData);
-    });
-
-    setIsUploading(false);
-    setSuccess("Reel uploaded. Processing and publishing soon.");
-    setProgress(100);
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
+    if (!next) return;
+    if (!TYPES.includes(next.type)) return setError("Only MP4 or MOV videos are supported.");
+    if (next.size > MAX_BYTES) return setError("Videos must be 100MB or smaller.");
+    const url = URL.createObjectURL(next);
     try {
-      await uploadReel();
+      const meta = await probeVideo(url);
+      if (meta.duration > MAX_SECONDS + 0.5) {
+        URL.revokeObjectURL(url);
+        return setError(`Reels can be up to ${MAX_SECONDS} seconds — this one is ${Math.round(meta.duration)}s.`);
+      }
+      setFile(next);
+      setPreview({ url, ...meta });
+      setPhase("idle");
+      setPublished(null);
+      setProgress(0);
     } catch (err) {
-      setError(err.message || "Upload failed.");
-      setIsUploading(false);
+      URL.revokeObjectURL(url);
+      setError(err.message);
     }
   };
 
-  const dropzoneClassName = `${styles.dropzone} ${isDragging ? styles.dropzoneActive : ""}`.trim();
+  const addTag = (raw) => {
+    const t = normalizeTag(raw);
+    if (!t || t.length > 50) return;
+    setTags((cur) => (cur.includes(t) || cur.length >= 10 ? cur : [...cur, t]));
+    setTagDraft("");
+  };
 
-  if (isCheckingAuth) {
-    return null;
-  }
+  const reset = () => {
+    setFile(null);
+    setPreview(null);
+    setTitle("");
+    setCaption("");
+    setCategory("");
+    setTags([]);
+    setPhase("idle");
+    setProgress(0);
+    setPublished(null);
+  };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!file) return setError("Add a video first.");
+    if (busy) return;
+    setError("");
+    setPhase("uploading");
+    setProgress(0);
+    try {
+      const publicId = await uploadToCloudinary(file, "video", (p) => setProgress(Math.min(99, Math.round(p))));
+      setPhase("publishing");
+      const allTags = [...new Set([...tags, ...(category ? [category] : []), ...(tagDraft ? [normalizeTag(tagDraft)] : [])])].filter(Boolean);
+      const res = await apiRequest("/api/videos", {
+        method: "POST",
+        body: JSON.stringify({ publicId, title: title.trim(), caption: caption.trim(), tags: allTags }),
+      });
+      setProgress(100);
+      setPhase("done");
+      setPublished(res.video || res);
+      toast("Your reel is live", { tone: "success" });
+    } catch (err) {
+      setPhase("idle");
+      setError(err.message || "Upload failed. Please try again.");
+    }
+  };
+
+  if (!isReady || !isAuthenticated) return <Spinner center />;
+
+  const vertical = preview && preview.height / Math.max(1, preview.width) >= 1.45;
 
   return (
-    <main className={styles.page}>
-      <div className={styles.shell}>
-        <header className={styles.header}>
-          <div className={styles.titleBlock}>
-            <p className={styles.kicker}>Studio</p>
-            <h1 className={styles.title}>Upload your reel</h1>
-            <p className={styles.subtitle}>
-              Drop your clip, tune the vibe, and publish a loop-ready reel in minutes. Keep it crisp, bold, and under 60 seconds for
-              maximum impact.
-            </p>
-          </div>
-          <div className={styles.stats}>
-            <span>Drafts: 3</span>
-            <span>Scheduled: 1</span>
-            <span>Last upload: 2 days ago</span>
-          </div>
-        </header>
+    <main className={styles.page} ref={rootRef}>
+      <header className={styles.header} data-reveal>
+        <h1 className={styles.title}>
+          New <span className="gradient-text">reel</span>
+        </h1>
+        <p className={styles.subtitle}>Vertical 9:16 video, up to {MAX_SECONDS} seconds and 100MB.</p>
+      </header>
 
-        <section className={styles.card}>
-          <div className={styles.grid}>
-            <div
-              className={dropzoneClassName}
-              onDragOver={(event) => {
-                event.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={handleDrop}
-            >
-              <div className={styles.dropContent}>
-                {previewUrl ? (
-                  <div className={styles.preview}>
-                    <video className={styles.previewVideo} controls src={previewUrl} />
-                    <div className={styles.previewMeta}>
-                      <span>{file?.name}</span>
-                      <span>{file ? `${Math.round(file.size / (1024 * 1024))} MB` : ""}</span>
-                    </div>
-                    <button type="button" className={styles.browseButton} onClick={handleBrowse}>
-                      Replace file
-                    </button>
-                  </div>
-                ) : (
-                  <div className={styles.dropContent}>
-                    <h2 className={styles.dropTitle}>Drag & drop your MP4 or MOV</h2>
-                    <p className={styles.dropHint}>Up to 60 seconds, 1080x1920 recommended. We'll auto-trim and optimize playback.</p>
-                    <button type="button" className={styles.browseButton} onClick={handleBrowse}>
-                      Browse files
-                    </button>
-                  </div>
-                )}
-              </div>
-              <input
-                ref={inputRef}
-                className={styles.hiddenInput}
-                type="file"
-                accept="video/mp4,video/quicktime"
-                onChange={handleInputChange}
-              />
+      <div className={styles.studio}>
+        <section className={styles.previewCol} data-reveal>
+          <div
+            className={`${styles.frame} ${dragging ? styles.dragging : ""} ${preview ? styles.hasVideo : ""}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!busy) setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              if (!busy) pickFile(e.dataTransfer.files?.[0]);
+            }}
+          >
+            {preview ? (
+              <>
+                {!vertical ? <video className={styles.backdrop} src={preview.url} muted autoPlay loop playsInline aria-hidden /> : null}
+                <video
+                  className={styles.video}
+                  style={{ objectFit: vertical ? "cover" : "contain" }}
+                  src={preview.url}
+                  muted
+                  autoPlay
+                  loop
+                  playsInline
+                  controls
+                />
+                <span className={styles.durationChip}>{formatDuration(preview.duration * 1000)}</span>
+              </>
+            ) : (
+              <button type="button" className={styles.drop} onClick={() => inputRef.current?.click()}>
+                <span className={styles.dropIcon}>
+                  <Icon name="upload" size={30} />
+                </span>
+                <strong>Drag a video here</strong>
+                <span>MP4 or MOV · up to {MAX_SECONDS}s</span>
+                <span className={styles.dropCta}>Select from computer</span>
+              </button>
+            )}
+          </div>
+          {preview && !busy && phase !== "done" ? (
+            <div className={styles.fileRow}>
+              <span className={styles.fileName}>{file?.name}</span>
+              <Button size="sm" variant="ghost" onClick={() => inputRef.current?.click()}>
+                Replace
+              </Button>
             </div>
+          ) : null}
+          <input
+            ref={inputRef}
+            type="file"
+            accept="video/mp4,video/quicktime"
+            hidden
+            onChange={(e) => {
+              pickFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+        </section>
 
-            <form className={styles.form} onSubmit={handleSubmit}>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="title">
-                  Reel title
-                </label>
-                <input
-                  className={styles.input}
-                  id="title"
-                  value={title}
-                  onChange={(event) => setTitle(event.target.value)}
-                  placeholder="City Lights Motion Reel"
-                />
+        <section className={styles.formCol} data-reveal>
+          {phase === "done" && published ? (
+            <div className={styles.done}>
+              <span className={styles.doneIcon}>
+                <Icon name="check" size={34} strokeWidth={2.6} />
+              </span>
+              <h2>Your reel is live</h2>
+              <p>It may take a moment for HD streaming to finish processing.</p>
+              <div className={styles.doneActions}>
+                <Button variant="gradient" pill href={reelHref(published.id)}>
+                  View reel
+                </Button>
+                <Button pill onClick={reset}>
+                  Upload another
+                </Button>
               </div>
+            </div>
+          ) : (
+            <form className={styles.form} onSubmit={submit}>
+              <Field label="Title" htmlFor="title" hint={`${title.length}/100`}>
+                <Input id="title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={100} placeholder="Give it a hook" disabled={busy} />
+              </Field>
 
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="caption">
-                  Caption
-                </label>
-                <textarea
-                  className={styles.textarea}
+              <Field label="Caption" htmlFor="caption" hint={`${caption.length}/${CAPTION_MAX} · #hashtags in the caption are added automatically`}>
+                <Input
                   id="caption"
+                  multiline
+                  rows={4}
                   value={caption}
-                  onChange={(event) => setCaption(event.target.value)}
-                  placeholder="Describe the mood, the story, or the drop."
+                  onChange={(e) => setCaption(e.target.value)}
+                  maxLength={CAPTION_MAX}
+                  placeholder="Write a caption…"
+                  disabled={busy}
                 />
-              </div>
+              </Field>
 
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor="category">
-                  Category
-                </label>
-                <select
-                  className={styles.select}
-                  id="category"
-                  value={category}
-                  onChange={(event) => setCategory(event.target.value)}
-                >
-                  <option value="visual">Visual</option>
-                  <option value="music">Music</option>
-                  <option value="motion">Motion Design</option>
-                  <option value="culture">Culture</option>
-                </select>
-              </div>
-
-              <div className={styles.field}>
-                <span className={styles.label}>Suggested tags</span>
-                <div className={styles.tags}>
-                  {availableTags.map((tag) => (
+              <Field label="Category" htmlFor="category">
+                <div className={styles.chips} id="category">
+                  {CATEGORIES.map((c) => (
                     <button
-                      key={tag}
+                      key={c || "none"}
                       type="button"
-                      className={`${styles.tag} ${selectedTags.includes(tag) ? styles.tagActive : ""}`.trim()}
-                      onClick={() => toggleTag(tag)}
+                      className={`${styles.chip} ${category === c ? styles.chipActive : ""}`}
+                      onClick={() => setCategory(c)}
+                      disabled={busy}
                     >
-                      {tag}
+                      {c ? c[0].toUpperCase() + c.slice(1) : "None"}
                     </button>
                   ))}
                 </div>
-                <div className={styles.tagInputRow}>
+              </Field>
+
+              <Field label="Tags" htmlFor="tags" hint="Press Enter or comma to add · up to 10">
+                <div className={styles.tagBox}>
+                  {tags.map((t) => (
+                    <span key={t} className={styles.tag}>
+                      #{t}
+                      <button type="button" onClick={() => setTags((cur) => cur.filter((x) => x !== t))} aria-label={`Remove ${t}`} disabled={busy}>
+                        <Icon name="close" size={12} />
+                      </button>
+                    </span>
+                  ))}
                   <input
-                    className={styles.input}
-                    type="text"
-                    value={customTag}
-                    onChange={(event) => setCustomTag(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter") return;
-                      event.preventDefault();
-                      addCustomTag();
+                    id="tags"
+                    value={tagDraft}
+                    onChange={(e) => setTagDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === ",") {
+                        e.preventDefault();
+                        addTag(tagDraft);
+                      } else if (e.key === "Backspace" && !tagDraft) {
+                        setTags((cur) => cur.slice(0, -1));
+                      }
                     }}
-                    placeholder="Add a custom tag"
-                    aria-label="Add a custom tag"
+                    onBlur={() => tagDraft && addTag(tagDraft)}
+                    placeholder={tags.length ? "" : "#travel #sunset"}
+                    disabled={busy}
                   />
-                  <button type="button" className={styles.secondaryButton} onClick={addCustomTag}>
-                    Add tag
-                  </button>
                 </div>
-              </div>
+              </Field>
 
-              {error ? <p className={styles.errorText}>{error}</p> : null}
-              {success ? <p className={styles.successText}>{success}</p> : null}
+              {error ? (
+                <p className={styles.error} role="alert">
+                  {error}
+                </p>
+              ) : null}
 
-              {isUploading || progress > 0 ? (
+              {busy ? (
                 <div className={styles.progress}>
                   <div className={styles.progressTrack}>
-                    <div className={styles.progressFill} style={{ width: `${progress}%` }} />
+                    <div className={styles.progressFill} style={{ width: `${phase === "publishing" ? 100 : progress}%` }} />
                   </div>
-                  <span className={styles.note}>{isUploading ? `Uploading... ${progress}%` : "Upload ready"}</span>
+                  <span>{phase === "publishing" ? "Publishing…" : `Uploading ${progress}%`}</span>
                 </div>
               ) : null}
 
-              <div className={styles.actions}>
-                <button type="submit" className={styles.primaryButton} disabled={isUploading}>
-                  Publish reel
-                </button>
-                <button type="button" className={styles.secondaryButton} disabled={isUploading}>
-                  Save as draft
-                </button>
-              </div>
-              <p className={styles.note}>Uploading means you agree to our content guidelines and licensing terms.</p>
+              <Button type="submit" variant="gradient" size="lg" block pill loading={busy} disabled={!file || busy}>
+                Share reel
+              </Button>
+              <p className={styles.note}>
+                By sharing, you confirm you own the rights to this video. <Link href="/explore">See what&apos;s trending</Link>
+              </p>
             </form>
-          </div>
-
-          <aside className={styles.sidebar}>
-            <div className={styles.panel}>
-              <h3 className={styles.panelTitle}>Launch checklist</h3>
-              <div className={styles.list}>
-                <span>Trim to 9:16 portrait</span>
-                <span>Keep sound under -6 dB</span>
-                <span>Add a cover frame</span>
-              </div>
-            </div>
-
-            <div className={styles.panel}>
-              <h3 className={styles.panelTitle}>Release timing</h3>
-              <div className={styles.list}>
-                <span>Best window: 7-9 PM</span>
-                <span>Audience peak: Wed / Fri</span>
-                <span>Auto-publish ready</span>
-              </div>
-            </div>
-          </aside>
+          )}
         </section>
       </div>
     </main>

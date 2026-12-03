@@ -1,29 +1,31 @@
-import { Sora, Space_Grotesk } from "next/font/google";
+import { Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 
-import Navbar from "@/components/layout/Navbar";
+import AppShell from "@/components/layout/AppShell";
 
-const sora = Sora({
-  variable: "--font-sora",
+const jakarta = Plus_Jakarta_Sans({
+  variable: "--font-jakarta",
   subsets: ["latin"],
-});
-
-const spaceGrotesk = Space_Grotesk({
-  variable: "--font-space-grotesk",
-  subsets: ["latin"],
+  weight: ["400", "500", "600", "700", "800"],
 });
 
 export const metadata = {
-  title: "DoomScroll",
-  description: "Short-form video platform",
+  title: { default: "doomscroll", template: "%s · doomscroll" },
+  description: "Short-form video, made to be shared.",
+};
+
+export const viewport = {
+  themeColor: "#ffffff",
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" className={`${sora.variable} ${spaceGrotesk.variable}`}>
+    <html lang="en" className={jakarta.variable}>
       <body>
-        <Navbar />
-        {children}
+        <AppShell>{children}</AppShell>
       </body>
     </html>
   );

@@ -1,307 +1,392 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 
-import { apiRequest } from "@/lib/api";
 import useAuth from "@/hooks/useAuth";
+import usePaginated from "@/hooks/usePaginated";
+import { apiRequest, uploadToCloudinary } from "@/lib/api";
+import { formatCount } from "@/lib/format";
+import { gsap, useGSAP } from "@/lib/gsap";
+import { patchAuthUser } from "@/store/authStore";
+import { toast } from "@/store/toastStore";
+import ReelGrid from "@/components/grid/ReelGrid";
+import Avatar from "@/components/ui/Avatar";
+import Button from "@/components/ui/Button";
+import EmptyState from "@/components/ui/EmptyState";
+import { Field, Input } from "@/components/ui/Field";
+import Icon from "@/components/ui/Icon";
+import Modal from "@/components/ui/Modal";
+import Segmented from "@/components/ui/Segmented";
+import Spinner from "@/components/ui/Spinner";
+import UserRow from "@/components/ui/UserRow";
 import styles from "./page.module.css";
 
-export default function ProfilePage() {
-  const params = useParams();
-  const userId = params?.userId;
-  const { user: authUser, fetchMe } = useAuth();
-  const [user, setUser] = useState(null);
-  const [videos, setVideos] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
+function PeopleList({ userId, kind, onNavigate }) {
+  const list = usePaginated(`/api/users/${userId}/${kind}`, { limit: 20 });
+  if (list.isLoading) return <Spinner center />;
+  if (!list.items.length) {
+    return (
+      <EmptyState icon="user" title={kind === "followers" ? "No followers yet" : "Not following anyone"}>
+        {list.error || null}
+      </EmptyState>
+    );
+  }
+  return (
+    <div className={styles.people}>
+      {list.items.map((u) => (
+        <UserRow key={u.id} user={u} onNavigate={onNavigate} />
+      ))}
+      {list.hasMore ? (
+        <Button variant="ghost" block loading={list.isLoadingMore} onClick={list.loadMore}>
+          Load more
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function EditProfileForm({ user, onSaved, close }) {
+  const [username, setUsername] = useState(user.username || "");
+  const [displayName, setDisplayName] = useState(user.displayName || "");
+  const [bio, setBio] = useState(user.bio || "");
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadError, setUploadError] = useState("");
 
-  useEffect(() => {
-    if (!userId) return;
-    let isMounted = true;
-
-    const loadProfile = async () => {
-      setIsLoading(true);
-      setError("");
-
-      try {
-        const payload = await apiRequest(`/api/users/${userId}`);
-        if (!isMounted) return;
-        setUser(payload?.user || null);
-        setVideos(Array.isArray(payload?.videos) ? payload.videos : []);
-      } catch (err) {
-        if (!isMounted) return;
-        setError(err?.message || "Unable to load profile.");
-        setUser(null);
-        setVideos([]);
-      } finally {
-        if (isMounted) setIsLoading(false);
-      }
-    };
-
-    loadProfile();
-    return () => {
-      isMounted = false;
-    };
-  }, [userId]);
-
-  const headline = useMemo(() => {
-    if (isLoading) return "Loading profile...";
-    if (error) return error;
-    if (!user) return "Profile not found";
-    return `@${user.username}`;
-  }, [error, isLoading, user]);
-
-  const isOwner = useMemo(
-    () => Boolean(authUser?.id && userId && String(authUser.id) === String(userId)),
-    [authUser, userId]
-  );
-
-  const handleDelete = useCallback(
-    async (videoId) => {
-      if (!videoId || isDeleting) return;
-      const confirmed = window.confirm("Delete this reel? This cannot be undone.");
-      if (!confirmed) return;
-
-      setIsDeleting(true);
-      setError("");
-      try {
-        await apiRequest(`/api/videos/${videoId}`, { method: "DELETE" });
-        setVideos((prev) => prev.filter((video) => video.id !== videoId));
-      } catch (err) {
-        setError(err?.message || "Unable to delete reel.");
-      } finally {
-        setIsDeleting(false);
-      }
-    },
-    [isDeleting]
-  );
-
-  const handleAvatarChange = useCallback(
-    async (event) => {
-      const file = event.target.files?.[0];
-      if (!file || !userId) return;
-
-      setIsUploading(true);
-      setUploadError("");
-      const formData = new FormData();
-      formData.append("avatar", file);
-
-      try {
-        const payload = await apiRequest(`/api/users/${userId}/avatar`, {
-          method: "POST",
-          body: formData,
-        });
-        setUser(payload?.user || null);
-        if (fetchMe) {
-          await fetchMe();
-        }
-      } catch (err) {
-        setUploadError(err?.message || "Unable to upload avatar.");
-      } finally {
-        setIsUploading(false);
-        event.target.value = "";
-      }
-    },
-    [fetchMe, userId]
-  );
-
-  const avatarUrl = user?.avatarUrl || user?.avatar_url || null;
-  const avatarInitial = user?.username?.[0]?.toUpperCase() || "U";
-  const joinedLabel = useMemo(() => {
-    if (!user?.createdAt && !user?.created_at) return null;
-    const raw = user?.createdAt || user?.created_at;
-    const date = new Date(raw);
-    if (Number.isNaN(date.getTime())) return null;
-    const formatted = new Intl.DateTimeFormat("en-US", {
-      month: "long",
-      day: "numeric",
-      year: "numeric",
-    }).format(date);
-    return `Joined ${formatted}`;
-  }, [user]);
+  const submit = async (e) => {
+    e.preventDefault();
+    setError("");
+    const body = {};
+    if (username.trim() !== user.username) body.username = username.trim().toLowerCase();
+    if (displayName.trim() !== (user.displayName || "")) body.displayName = displayName.trim() || null;
+    if (bio.trim() !== (user.bio || "")) body.bio = bio.trim() || null;
+    if (!Object.keys(body).length) {
+      close();
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await apiRequest("/api/users/me", { method: "PATCH", body: JSON.stringify(body) });
+      onSaved(res.user);
+      toast("Profile updated", { tone: "success" });
+      close();
+    } catch (err) {
+      setError(err.message || "Couldn't save changes");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
-    <main className={styles.page}>
-      <div className={styles.glowTop} />
-      <div className={styles.glowRight} />
+    <form className={styles.editForm} onSubmit={submit}>
+      <Field label="Username" htmlFor="edit-username" hint="3–30 characters: letters, numbers, . and _">
+        <Input
+          id="edit-username"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          maxLength={30}
+          pattern="[A-Za-z0-9._]{3,30}"
+          required
+        />
+      </Field>
+      <Field label="Name" htmlFor="edit-name">
+        <Input id="edit-name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={50} />
+      </Field>
+      <Field label="Bio" htmlFor="edit-bio" hint={`${bio.length}/150`}>
+        <Input id="edit-bio" multiline rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={150} />
+      </Field>
+      {error ? <p className={styles.error}>{error}</p> : null}
+      <div className={styles.editActions}>
+        <Button type="button" variant="ghost" onClick={close}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" loading={saving}>
+          Save
+        </Button>
+      </div>
+    </form>
+  );
+}
 
-      <section className={styles.headerCard}>
-        <div className={styles.headerAura} />
-        <div className={styles.avatarWrap}>
-          {isOwner ? (
-            <label className={styles.avatarLabel}>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                className={styles.avatarInput}
-                onChange={handleAvatarChange}
-                disabled={isUploading}
-              />
-              <span className={styles.avatarRing} aria-hidden="true" />
-              <span className={styles.avatarCircle}>
-                {avatarUrl ? (
-                  <img
-                    src={avatarUrl}
-                    alt={`${user?.username || "User"} avatar`}
-                    className={styles.avatarImage}
-                  />
-                ) : (
-                  avatarInitial
-                )}
+function ProfileContent() {
+  const { userId } = useParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const { user: me, isAuthenticated, isReady } = useAuth();
+
+  const [profile, setProfile] = useState(null);
+  const [status, setStatus] = useState("loading");
+  const [followBusy, setFollowBusy] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [modal, setModal] = useState(null); // "edit" | "followers" | "following"
+  const fileRef = useRef(null);
+  const rootRef = useRef(null);
+
+  const isMe = Boolean(profile?.viewer?.isMe) || (me && String(me.id) === String(userId));
+  const tab = isMe && searchParams.get("tab") === "saved" ? "saved" : "reels";
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest(`/api/users/${encodeURIComponent(userId)}`)
+      .then((res) => {
+        if (cancelled) return;
+        setProfile(res.user);
+        setStatus("ready");
+      })
+      .catch((err) => !cancelled && setStatus(err.status === 404 || err.status === 400 ? "missing" : "error"));
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, isAuthenticated]);
+
+  const reels = usePaginated(status === "ready" && tab === "reels" ? `/api/users/${userId}/videos` : null, { limit: 24 });
+  const saved = usePaginated(status === "ready" && tab === "saved" ? "/api/users/me/saved" : null, { limit: 24 });
+  const grid = tab === "saved" ? saved : reels;
+
+  useGSAP(
+    () => {
+      if (status !== "ready") return;
+      gsap.from("[data-reveal]", { y: 18, opacity: 0, stagger: 0.06, duration: 0.7 });
+    },
+    { scope: rootRef, dependencies: [status] }
+  );
+
+  const setTab = (next) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "saved") params.set("tab", "saved");
+    else params.delete("tab");
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
+
+  const toggleFollow = async () => {
+    if (!isAuthenticated) {
+      toast("Log in to follow creators");
+      router.push(`/auth/login?next=${encodeURIComponent(pathname)}`);
+      return;
+    }
+    const next = !profile.viewer.follows;
+    const apply = (follows) =>
+      setProfile((p) => ({
+        ...p,
+        viewer: { ...p.viewer, follows },
+        stats: { ...p.stats, followers: Math.max(0, p.stats.followers + (follows ? 1 : -1)) },
+      }));
+    apply(next);
+    setFollowBusy(true);
+    try {
+      await apiRequest(`/api/users/${profile.id}/follow`, { method: next ? "PUT" : "DELETE" });
+    } catch (err) {
+      apply(!next);
+      toast(err.message || "Couldn't update follow", { tone: "error" });
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  const onAvatarFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast("Please choose an image", { tone: "error" });
+      return;
+    }
+    setAvatarBusy(true);
+    try {
+      const publicId = await uploadToCloudinary(file, "avatar");
+      const res = await apiRequest("/api/users/me/avatar", { method: "POST", body: JSON.stringify({ publicId }) });
+      setProfile((p) => ({ ...p, avatarUrl: res.user.avatarUrl }));
+      patchAuthUser({ avatarUrl: res.user.avatarUrl });
+      toast("Profile photo updated", { tone: "success" });
+    } catch (err) {
+      toast(err.message || "Couldn't update photo", { tone: "error" });
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const onSaved = useCallback((u) => {
+    setProfile((p) => ({ ...p, ...u, viewer: p.viewer }));
+    patchAuthUser({ username: u.username, displayName: u.displayName, bio: u.bio });
+  }, []);
+
+  const share = async () => {
+    const url = window.location.origin + pathname;
+    try {
+      if (navigator.share) await navigator.share({ title: `@${profile.username}`, url });
+      else {
+        await navigator.clipboard.writeText(url);
+        toast("Profile link copied", { tone: "success" });
+      }
+    } catch {
+      /* share cancelled */
+    }
+  };
+
+  if (status === "loading") return <Spinner center />;
+  if (status !== "ready") {
+    return (
+      <main className={styles.page}>
+        <EmptyState
+          icon="user"
+          title={status === "missing" ? "Profile not found" : "Couldn't load this profile"}
+          action={
+            <Button variant="primary" pill href="/explore">
+              Explore creators
+            </Button>
+          }
+        >
+          {status === "missing" ? "The link may be broken, or the account was removed." : "Please try again in a moment."}
+        </EmptyState>
+      </main>
+    );
+  }
+
+  const stats = [
+    { label: "reels", value: profile.stats.videos },
+    { label: "followers", value: profile.stats.followers, onClick: () => setModal("followers") },
+    { label: "following", value: profile.stats.following, onClick: () => setModal("following") },
+  ];
+
+  return (
+    <main className={styles.page} ref={rootRef}>
+      <section className={styles.header}>
+        <div className={styles.avatarCol} data-reveal>
+          <button
+            type="button"
+            className={styles.avatarBtn}
+            onClick={() => isMe && fileRef.current?.click()}
+            disabled={!isMe || avatarBusy}
+            data-busy={avatarBusy}
+            aria-label={isMe ? "Change profile photo" : undefined}
+          >
+            <Avatar src={profile.avatarUrl} name={profile.username} size={150} ring />
+            {isMe ? (
+              <span className={styles.avatarOverlay}>
+                {avatarBusy ? <Spinner size={26} /> : <Icon name="camera" size={26} />}
               </span>
-              <span className={styles.avatarBadge}>{isUploading ? "Uploading..." : "Edit"}</span>
-            </label>
-          ) : (
-            <div className={styles.avatarLabel} aria-hidden="true">
-              <span className={styles.avatarRing} />
-              <span className={styles.avatarCircle}>
-                {avatarUrl ? (
-                  <img
-                    src={avatarUrl}
-                    alt=""
-                    className={styles.avatarImage}
-                  />
-                ) : (
-                  avatarInitial
-                )}
-              </span>
-            </div>
-          )}
+            ) : null}
+          </button>
+          <input ref={fileRef} type="file" accept="image/*" hidden onChange={onAvatarFile} />
         </div>
-        <div className={styles.headerInfo}>
-          <p className={styles.eyebrow}>Profile</p>
-          <h1 className={styles.username}>{headline}</h1>
-          <p className={styles.bio}>Sharing moments, one reel at a time.</p>
-          {uploadError ? <p className={styles.uploadError}>{uploadError}</p> : null}
-          {user ? (
-            <div className={styles.metaRow}>
-              <div className={styles.metaItem}>
-                <span className={styles.metaIcon} aria-hidden="true">
-                  <svg viewBox="0 0 24 24" role="img" focusable="false">
-                    <rect
-                      x="3.5"
-                      y="5"
-                      width="17"
-                      height="15"
-                      rx="3"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                    />
-                    <path
-                      d="M8 5V3.5M16 5V3.5M7 11.5h10"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                </span>
-                <span>{videos.length} reels uploaded</span>
-              </div>
-              <div className={styles.metaItem}>
-                <span className={styles.metaIcon} aria-hidden="true">
-                  <svg viewBox="0 0 24 24" role="img" focusable="false">
-                    <rect
-                      x="4.5"
-                      y="4.5"
-                      width="15"
-                      height="15"
-                      rx="3"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                    />
-                    <path
-                      d="M4.5 9.5h15M9 4.5v3M15 4.5v3"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                </span>
-                <span>{joinedLabel || "Joined"}</span>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </section>
 
-      <section className={styles.gridSection}>
-        <div className={styles.sectionTitle}>
-          <span className={styles.sectionIcon} aria-hidden="true">
-            <svg viewBox="0 0 24 24" role="img" focusable="false">
-              <rect
-                x="4"
-                y="5"
-                width="16"
-                height="14"
-                rx="3"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-              />
-              <path
-                d="M9 9.5h6M9 14h4"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-              />
-            </svg>
-          </span>
-          <h2>Your Reels</h2>
-        </div>
-        {isLoading ? (
-          <div className={styles.stateCard}>Loading reels...</div>
-        ) : null}
-        {!isLoading && error ? <div className={styles.stateCard}>{error}</div> : null}
-        {!isLoading && !error && videos.length === 0 ? (
-          <div className={styles.stateCard}>No reels yet</div>
-        ) : null}
-
-        {!isLoading && !error && videos.length > 0 ? (
-          <div className={styles.reelGrid}>
-            {videos.map((video) => (
-              <article key={video.id} className={styles.reelTile}>
-                <div className={styles.reelMedia}>
-                  <video
-                    className={styles.reelVideo}
-                    src={video.video_url}
-                    preload="metadata"
-                    muted
-                    playsInline
-                    controls
-                  />
-                  <div className={styles.reelDuration}>0:06</div>
-                  <button type="button" className={styles.moreButton} aria-label="More options">
-                    <span aria-hidden="true">...</span>
-                  </button>
-                  {isOwner ? (
-                    <button
-                      type="button"
-                      className={styles.deleteButton}
-                      onClick={() => handleDelete(video.id)}
-                      disabled={isDeleting}
-                    >
-                      Delete
-                    </button>
-                  ) : null}
-                </div>
-                <div className={styles.reelCaption}>
-                  <p>{video.caption || "Untitled reel"}</p>
-                  <span className={styles.reelDate}>May 28, 2024</span>
-                </div>
-              </article>
-            ))}
+        <div className={styles.info}>
+          <div className={styles.nameRow} data-reveal>
+            <h1 className={styles.username}>{profile.username}</h1>
+            <div className={styles.actions}>
+              {isMe ? (
+                <>
+                  <Button size="sm" onClick={() => setModal("edit")}>
+                    Edit profile
+                  </Button>
+                  <Button size="sm" href="/upload" variant="gradient">
+                    <Icon name="plus" size={16} /> New reel
+                  </Button>
+                </>
+              ) : isReady ? (
+                <Button size="sm" variant={profile.viewer.follows ? "secondary" : "primary"} onClick={toggleFollow} disabled={followBusy}>
+                  {profile.viewer.follows ? "Following" : "Follow"}
+                </Button>
+              ) : null}
+              <Button size="sm" variant="ghost" onClick={share} aria-label="Share profile">
+                <Icon name="send" size={18} />
+              </Button>
+            </div>
           </div>
-        ) : null}
+
+          <ul className={styles.stats} data-reveal>
+            {stats.map((s) => (
+              <li key={s.label}>
+                {s.onClick ? (
+                  <button type="button" onClick={s.onClick}>
+                    <strong>{formatCount(s.value)}</strong> {s.label}
+                  </button>
+                ) : (
+                  <span>
+                    <strong>{formatCount(s.value)}</strong> {s.label}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+
+          <div className={styles.bio} data-reveal>
+            {profile.displayName ? <strong>{profile.displayName}</strong> : null}
+            {profile.bio ? <p>{profile.bio}</p> : isMe ? <p className={styles.muted}>Add a bio so people know what you post.</p> : null}
+          </div>
+        </div>
       </section>
+
+      <div className={styles.tabsRow} data-reveal>
+        {isMe ? (
+          <Segmented
+            options={[
+              { value: "reels", label: "Reels" },
+              { value: "saved", label: "Saved" },
+            ]}
+            value={tab}
+            onChange={setTab}
+          />
+        ) : (
+          <span className={styles.tabLabel}>
+            <Icon name="grid" size={16} /> Reels
+          </span>
+        )}
+      </div>
+
+      <ReelGrid
+        key={tab}
+        items={grid.items}
+        isLoading={grid.isLoading}
+        isLoadingMore={grid.isLoadingMore}
+        hasMore={grid.hasMore}
+        loadMore={grid.loadMore}
+        empty={
+          tab === "saved" ? (
+            <EmptyState icon="bookmark" title="Nothing saved yet">
+              Tap the bookmark on any reel to keep it here. Only you can see what you’ve saved.
+            </EmptyState>
+          ) : (
+            <EmptyState
+              icon="camera"
+              title={isMe ? "Share your first reel" : "No reels yet"}
+              action={
+                isMe ? (
+                  <Button variant="gradient" pill href="/upload">
+                    Upload a reel
+                  </Button>
+                ) : null
+              }
+            >
+              {isMe ? "Your reels will appear here." : `When @${profile.username} posts, you'll see it here.`}
+            </EmptyState>
+          )
+        }
+      />
+
+      <Modal open={modal === "edit"} onClose={() => setModal(null)} title="Edit profile" width={460}>
+        {({ close }) => <EditProfileForm user={profile} onSaved={onSaved} close={close} />}
+      </Modal>
+      <Modal
+        open={modal === "followers" || modal === "following"}
+        onClose={() => setModal(null)}
+        title={modal === "following" ? "Following" : "Followers"}
+        width={420}
+      >
+        {modal === "followers" || modal === "following" ? (
+          <PeopleList userId={profile.id} kind={modal} onNavigate={() => setModal(null)} />
+        ) : null}
+      </Modal>
     </main>
+  );
+}
+
+export default function ProfilePage() {
+  return (
+    <Suspense fallback={<Spinner center />}>
+      <ProfileContent />
+    </Suspense>
   );
 }
