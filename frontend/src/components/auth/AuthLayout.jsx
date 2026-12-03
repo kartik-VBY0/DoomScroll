@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRef } from "react";
 
 import { gsap, useGSAP } from "@/lib/gsap";
@@ -84,9 +83,9 @@ export default function AuthLayout({ title, subtitle, children, footer }) {
 
       <section className={styles.panel}>
         <div className={styles.card}>
-          <Link href="/" className={styles.logo} data-reveal>
+          <div className={styles.logo} data-reveal>
             <Logo />
-          </Link>
+          </div>
           <div className={styles.heading} data-reveal>
             <h1>{title}</h1>
             {subtitle ? <p>{subtitle}</p> : null}
