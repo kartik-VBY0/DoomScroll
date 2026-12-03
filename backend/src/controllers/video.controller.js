@@ -1,88 +1,60 @@
-const fs = require("fs/promises");
-const cloudinary = require("../config/cloudinary");
+const asyncHandler = require("../utils/asyncHandler");
+const videoService = require("../services/video.service");
+const feedService = require("../services/feed.service");
+const likeModel = require("../models/like.model");
+const saveModel = require("../models/save.model");
 const videoModel = require("../models/video.model");
+const AppError = require("../utils/AppError");
 
-exports.getVideos = async (req, res, next) => {
-  try {
-    const videos = await videoModel.listVideos();
-    res.status(200).json({ videos });
-  } catch (error) {
-    next(error);
-  }
-};
-
-exports.uploadVideo = async (req, res, next) => {
-  try {
-    if (!req.file) {
-      const error = new Error("Video file is required");
-      error.statusCode = 400;
-      throw error;
-    }
-
-    const caption = (req.body.caption || "").trim();
-    const uploadResult = await cloudinary.uploader.upload(req.file.path, {
-      resource_type: "video",
-      folder: "scroll-reels",
-    });
-
-    await fs.unlink(req.file.path);
-
-    const fileUrl = uploadResult.secure_url;
-
-    const created = await videoModel.createVideo({
-      userId: req.userId,
-      videoUrl: fileUrl,
-      caption: caption || null,
-    });
-
-    res.status(201).json({ video: created });
-  } catch (error) {
-    next(error);
-  }
-};
-
-function getCloudinaryPublicId(videoUrl) {
-  try {
-    const url = new URL(videoUrl);
-    const parts = url.pathname.split("/").filter(Boolean);
-    const uploadIndex = parts.findIndex((part) => part === "upload");
-    if (uploadIndex === -1) return null;
-
-    const afterUpload = parts.slice(uploadIndex + 1);
-    const withoutVersion = afterUpload[0]?.startsWith("v") ? afterUpload.slice(1) : afterUpload;
-    if (!withoutVersion.length) return null;
-    const joined = withoutVersion.join("/");
-    return joined.replace(/\.[^/.]+$/, "");
-  } catch (error) {
-    return null;
-  }
+async function assertVideoExists(videoId) {
+  if ((await videoModel.getOwner(videoId)) == null) throw AppError.notFound("Video not found");
 }
 
-exports.deleteVideo = async (req, res, next) => {
-  try {
-    const { videoId } = req.params;
-    const video = await videoModel.getVideoById(videoId);
+async function stats(videoId) {
+  const row = await videoModel.getById(videoId, { includeHidden: true });
+  return { likes: Number(row?.like_count || 0), saves: Number(row?.save_count || 0) };
+}
 
-    if (!video) {
-      const error = new Error("Video not found");
-      error.statusCode = 404;
-      throw error;
-    }
+exports.listRecent = asyncHandler(async (req, res) => {
+  res.json(await feedService.recent({ viewerId: req.userId, ...req.validQuery }));
+});
 
-    if (String(video.user_id) !== String(req.userId)) {
-      const error = new Error("Forbidden");
-      error.statusCode = 403;
-      throw error;
-    }
+exports.getVideo = asyncHandler(async (req, res) => {
+  res.json({ video: await videoService.getVideo(req.params.videoId, req.userId) });
+});
 
-    const publicId = getCloudinaryPublicId(video.video_url);
-    if (publicId) {
-      await cloudinary.uploader.destroy(publicId, { resource_type: "video" });
-    }
+exports.createUploadSignature = asyncHandler(async (req, res) => {
+  res.json(videoService.createUploadSignature({ userId: req.userId, kind: req.body.kind }));
+});
 
-    await videoModel.deleteVideoById(videoId);
-    res.status(200).json({ message: "Video deleted" });
-  } catch (error) {
-    next(error);
-  }
-};
+exports.publishVideo = asyncHandler(async (req, res) => {
+  const video = await videoService.publishVideo({ userId: req.userId, ...req.body });
+  res.status(201).json({ video });
+});
+
+exports.deleteVideo = asyncHandler(async (req, res) => {
+  await videoService.deleteVideo({ videoId: req.params.videoId, userId: req.userId });
+  res.status(204).end();
+});
+
+exports.like = asyncHandler(async (req, res) => {
+  await assertVideoExists(req.params.videoId);
+  await likeModel.like(req.params.videoId, req.userId);
+  res.json({ liked: true, count: (await stats(req.params.videoId)).likes });
+});
+
+exports.unlike = asyncHandler(async (req, res) => {
+  await likeModel.unlike(req.params.videoId, req.userId);
+  res.json({ liked: false, count: (await stats(req.params.videoId)).likes });
+});
+
+exports.save = asyncHandler(async (req, res) => {
+  await assertVideoExists(req.params.videoId);
+  await saveModel.save(req.params.videoId, req.userId);
+  res.json({ saved: true, count: (await stats(req.params.videoId)).saves });
+});
+
+exports.unsave = asyncHandler(async (req, res) => {
+  await saveModel.unsave(req.params.videoId, req.userId);
+  res.json({ saved: false, count: (await stats(req.params.videoId)).saves });
+});

@@ -1,184 +1,179 @@
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 
-const { signToken } = require("../utils/jwt");
+const env = require("../config/env");
+const AppError = require("../utils/AppError");
+const { signAccessToken } = require("../utils/jwt");
 const { assertGoogleOAuthConfig, createGoogleOAuthClient, getGoogleOAuthConfig } = require("../config/googleOAuth");
 const userModel = require("../models/user.model");
+const sessionModel = require("../models/session.model");
+const serialize = require("./serializers");
+const cache = require("./cache.service");
 
-function buildAuthPayload(user) {
+const BCRYPT_ROUNDS = 12;
+const REUSE_GRACE_MS = 20 * 1000;
+// Hash for a password that doesn't exist, so login timing doesn't reveal unknown emails.
+const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", BCRYPT_ROUNDS);
+
+const sha256 = (value) => crypto.createHash("sha256").update(value).digest("hex");
+
+/** Issues an access token plus a new refresh token (optionally continuing a family). */
+async function issueSession(userRow, { userAgent, familyId } = {}) {
+  const refreshToken = crypto.randomBytes(48).toString("base64url");
+  const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * 24 * 3600 * 1000);
+  const record = await sessionModel.create({
+    userId: userRow.id,
+    tokenHash: sha256(refreshToken),
+    familyId: familyId || crypto.randomUUID(),
+    expiresAt,
+    userAgent,
+  });
   return {
-    user: {
-      id: user.id,
-      email: user.email,
-      username: user.username,
-      avatarUrl: user.avatar_url || null,
-      createdAt: user.created_at,
-    },
-    token: signToken({ userId: user.id }),
+    user: serialize.privateUser(userRow),
+    token: signAccessToken(userRow.id),
+    refreshToken,
+    refreshExpiresAt: expiresAt,
+    sessionId: record.id,
   };
 }
 
-function toSafeUsernameSeed(value) {
-  return (value || "user")
-    .toLowerCase()
-    .replace(/[^a-z0-9_]/g, "")
-    .slice(0, 16) || "user";
-}
+exports.signup = async ({ email, username, password }, ctx) => {
+  const [emailTaken, usernameTaken] = await Promise.all([
+    userModel.findAuthByEmail(email),
+    userModel.usernameExists(username),
+  ]);
+  if (emailTaken) throw AppError.conflict("An account with this email already exists", "EMAIL_TAKEN");
+  if (usernameTaken) throw AppError.conflict("Username is already taken", "USERNAME_TAKEN");
 
-async function createOAuthUser({ email, preferredUsername }) {
-  const passwordHash = await bcrypt.hash(crypto.randomBytes(24).toString("hex"), 12);
-  const baseUsername = toSafeUsernameSeed(preferredUsername || email.split("@")[0]);
-
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const suffix = attempt === 0 ? "" : `${Math.floor(Math.random() * 9000) + 1000}`;
-    const username = `${baseUsername}${suffix}`.slice(0, 24);
-    const existing = await userModel.findUserByUsername(username);
-    if (existing) continue;
-
-    return userModel.createUser({
-      email,
-      username,
-      passwordHash,
-    });
-  }
-
-  const fallbackUsername = `user${Date.now()}`;
-  return userModel.createUser({
-    email,
-    username: fallbackUsername,
-    passwordHash,
-  });
-}
-
-exports.signupUser = async ({ email, username, password }) => {
-  if (!email || !username || !password) {
-    const error = new Error("Email, username and password are required");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  if (password.length < 6) {
-    const error = new Error("Password must be at least 6 characters long");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  const normalizedEmail = email.trim().toLowerCase();
-  const existingUser = await userModel.findUserByEmail(normalizedEmail);
-
-  if (existingUser) {
-    const error = new Error("User already exists with this email");
-    error.statusCode = 409;
-    throw error;
-  }
-
-  const passwordHash = await bcrypt.hash(password, 12);
-  const user = await userModel.createUser({
-    email: normalizedEmail,
-    username: username.trim(),
-    passwordHash,
-  });
-
-  return buildAuthPayload(user);
+  const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+  const user = await userModel.createUser({ email, username, passwordHash });
+  return issueSession(user, ctx);
 };
 
-exports.loginUser = async ({ email, password }) => {
-  if (!email || !password) {
-    const error = new Error("Email and password are required");
-    error.statusCode = 400;
-    throw error;
+exports.login = async ({ email, password }, ctx) => {
+  const user = await userModel.findAuthByEmail(email);
+  const ok = await bcrypt.compare(password, user?.password_hash || DUMMY_HASH);
+  if (!user || !user.password_hash || !ok) {
+    if (user && !user.password_hash) {
+      throw AppError.unauthorized("This account uses Google sign-in", "USE_GOOGLE");
+    }
+    throw AppError.unauthorized("Invalid email or password", "INVALID_CREDENTIALS");
+  }
+  return issueSession(user, ctx);
+};
+
+/** Rotates a refresh token. Reuse of an already-rotated token revokes the whole family. */
+exports.refresh = async (refreshToken, ctx) => {
+  if (!refreshToken) throw AppError.unauthorized("No session", "NO_SESSION");
+  const record = await sessionModel.findByHash(sha256(refreshToken));
+  if (!record) throw AppError.unauthorized("Invalid session", "INVALID_SESSION");
+  if (new Date(record.expires_at) < new Date()) throw AppError.unauthorized("Session expired", "SESSION_EXPIRED");
+
+  if (record.revoked_at) {
+    // Two tabs refreshing at once is normal; a token replayed later is not.
+    const recentlyRotated =
+      record.replaced_by != null && Date.now() - new Date(record.revoked_at).getTime() < REUSE_GRACE_MS;
+    if (!recentlyRotated) {
+      await sessionModel.revokeFamily(record.family_id);
+      throw AppError.unauthorized("Session revoked", "SESSION_REVOKED");
+    }
   }
 
-  const normalizedEmail = email.trim().toLowerCase();
-  const user = await userModel.findUserByEmail(normalizedEmail);
+  const user = await userModel.findPrivateById(record.user_id);
+  if (!user) throw AppError.unauthorized("Account not found", "INVALID_SESSION");
 
-  if (!user || !user.password_hash) {
-    const error = new Error("Invalid email or password");
-    error.statusCode = 401;
-    throw error;
-  }
+  const session = await issueSession(user, { ...ctx, familyId: record.family_id });
+  if (!record.revoked_at) await sessionModel.revoke(record.id, session.sessionId);
+  return session;
+};
 
-  const isPasswordValid = await bcrypt.compare(password, user.password_hash);
-  if (!isPasswordValid) {
-    const error = new Error("Invalid email or password");
-    error.statusCode = 401;
-    throw error;
-  }
-
-  return buildAuthPayload(user);
+exports.logout = async (refreshToken) => {
+  if (!refreshToken) return;
+  const record = await sessionModel.findByHash(sha256(refreshToken));
+  if (record) await sessionModel.revoke(record.id);
 };
 
 exports.getCurrentUser = async (userId) => {
-  const user = await userModel.findUserById(userId);
-  if (!user) {
-    const error = new Error("User not found");
-    error.statusCode = 404;
-    throw error;
-  }
-
-  return {
-    id: user.id,
-    email: user.email,
-    username: user.username,
-    avatarUrl: user.avatar_url || null,
-    createdAt: user.created_at,
-  };
+  const user = await userModel.findPrivateById(userId);
+  if (!user) throw AppError.notFound("User not found");
+  return serialize.privateUser(user);
 };
 
-exports.getGoogleAuthUrl = () => {
+// --- Google OAuth ---------------------------------------------------------------
+
+exports.createOAuthState = () => crypto.randomBytes(24).toString("base64url");
+
+exports.getGoogleAuthUrl = (state) => {
   assertGoogleOAuthConfig();
-
-  const client = createGoogleOAuthClient();
-  const state = crypto.randomBytes(16).toString("hex");
-
-  return client.generateAuthUrl({
-    access_type: "offline",
-    prompt: "consent",
+  return createGoogleOAuthClient().generateAuthUrl({
+    access_type: "online",
+    prompt: "select_account",
     scope: ["openid", "email", "profile"],
     state,
   });
 };
 
-exports.loginWithGoogleCode = async (code) => {
-  if (!code) {
-    const error = new Error("Missing Google authorization code");
-    error.statusCode = 400;
-    throw error;
-  }
+exports.statesMatch = (a, b) => {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+};
 
+function usernameSeed(value) {
+  const cleaned = (value || "user").toLowerCase().replace(/[^a-z0-9._]/g, "").slice(0, 20);
+  return cleaned.length >= 3 ? cleaned : `${cleaned}user`.slice(0, 20);
+}
+
+async function pickUsername(seed) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const candidate = attempt === 0 ? seed : `${seed}${crypto.randomInt(1000, 99999)}`;
+    if (!(await userModel.usernameExists(candidate))) return candidate;
+  }
+  return `user${Date.now()}`;
+}
+
+/** Exchanges the Google code, finds/creates the user, returns a one-time login code. */
+exports.handleGoogleCallback = async (code) => {
+  if (!code) throw AppError.badRequest("Missing Google authorization code");
   assertGoogleOAuthConfig();
 
   const client = createGoogleOAuthClient();
   const { tokens } = await client.getToken(code);
-  client.setCredentials(tokens);
+  if (!tokens.id_token) throw AppError.unauthorized("Google OAuth failed: id_token missing");
 
-  if (!tokens.id_token) {
-    const error = new Error("Google OAuth failed: id_token missing");
-    error.statusCode = 401;
-    throw error;
+  const ticket = await client.verifyIdToken({ idToken: tokens.id_token, audience: getGoogleOAuthConfig().clientId });
+  const payload = ticket.getPayload() || {};
+  const email = payload.email?.toLowerCase();
+  if (!email || !payload.email_verified) {
+    throw AppError.badRequest("Your Google account must have a verified email");
   }
 
-  const { clientId } = getGoogleOAuthConfig();
-  const ticket = await client.verifyIdToken({
-    idToken: tokens.id_token,
-    audience: clientId,
-  });
-  const payload = ticket.getPayload();
-
-  const email = payload?.email?.toLowerCase();
-  if (!email) {
-    const error = new Error("Google account does not provide a valid email");
-    error.statusCode = 400;
-    throw error;
-  }
-
-  let user = await userModel.findUserByEmail(email);
+  let user = await userModel.findByGoogleSub(payload.sub);
   if (!user) {
-    user = await createOAuthUser({
-      email,
-      preferredUsername: payload?.name || email.split("@")[0],
-    });
+    const existing = await userModel.findAuthByEmail(email);
+    if (existing) {
+      user = await userModel.linkGoogle({ userId: existing.id, googleSub: payload.sub });
+    } else {
+      user = await userModel.createUser({
+        email,
+        username: await pickUsername(usernameSeed(payload.given_name || payload.name || email.split("@")[0])),
+        authProvider: "google",
+        googleSub: payload.sub,
+        emailVerified: true,
+        displayName: payload.name?.slice(0, 50) || null,
+        avatarUrl: payload.picture || null,
+      });
+    }
   }
 
-  return buildAuthPayload(user);
+  const loginCode = crypto.randomBytes(32).toString("base64url");
+  await cache.setJSON(`oauth:code:${loginCode}`, { userId: String(user.id) }, 60);
+  return loginCode;
+};
+
+exports.exchangeLoginCode = async (loginCode, ctx) => {
+  const data = await cache.takeOnce(`oauth:code:${loginCode}`);
+  if (!data?.userId) throw AppError.unauthorized("Login link expired, please try again", "INVALID_CODE");
+  const user = await userModel.findPrivateById(data.userId);
+  if (!user) throw AppError.unauthorized("Account not found");
+  return issueSession(user, ctx);
 };

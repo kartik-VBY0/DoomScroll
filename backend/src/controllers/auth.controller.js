@@ -1,68 +1,81 @@
+const env = require("../config/env");
 const authService = require("../services/auth.service");
+const asyncHandler = require("../utils/asyncHandler");
+const AppError = require("../utils/AppError");
 
-exports.login = async (req, res, next) => {
+const REFRESH_COOKIE = "scroll_rt";
+const STATE_COOKIE = "scroll_oauth_state";
+
+const baseCookie = () => ({
+  httpOnly: true,
+  secure: env.COOKIE_SECURE || env.COOKIE_SAMESITE === "none",
+  sameSite: env.COOKIE_SAMESITE,
+});
+
+function sendSession(res, session, status = 200) {
+  res.cookie(REFRESH_COOKIE, session.refreshToken, {
+    ...baseCookie(),
+    path: "/api/auth",
+    expires: session.refreshExpiresAt,
+  });
+  res.status(status).json({ user: session.user, token: session.token });
+}
+
+const ctx = (req) => ({ userAgent: req.get("user-agent") });
+
+exports.signup = asyncHandler(async (req, res) => {
+  sendSession(res, await authService.signup(req.body, ctx(req)), 201);
+});
+
+exports.login = asyncHandler(async (req, res) => {
+  sendSession(res, await authService.login(req.body, ctx(req)));
+});
+
+exports.refresh = asyncHandler(async (req, res) => {
   try {
-    const result = await authService.loginUser(req.body || {});
-    res.status(200).json(result);
+    sendSession(res, await authService.refresh(req.cookies?.[REFRESH_COOKIE], ctx(req)));
   } catch (error) {
-    next(error);
+    if (error.statusCode === 401) res.clearCookie(REFRESH_COOKIE, { ...baseCookie(), path: "/api/auth" });
+    throw error;
   }
-};
+});
 
-exports.signup = async (req, res, next) => {
+exports.logout = asyncHandler(async (req, res) => {
+  await authService.logout(req.cookies?.[REFRESH_COOKIE]);
+  res.clearCookie(REFRESH_COOKIE, { ...baseCookie(), path: "/api/auth" });
+  res.status(204).end();
+});
+
+exports.me = asyncHandler(async (req, res) => {
+  res.json({ user: await authService.getCurrentUser(req.userId) });
+});
+
+exports.googleAuthStart = asyncHandler(async (req, res) => {
+  const state = authService.createOAuthState();
+  const url = authService.getGoogleAuthUrl(state);
+  res.cookie(STATE_COOKIE, state, { ...baseCookie(), sameSite: "lax", path: "/api/auth/google", maxAge: 10 * 60 * 1000 });
+  res.redirect(url);
+});
+
+exports.googleAuthCallback = async (req, res) => {
+  const frontendUrl = new URL(env.FRONTEND_OAUTH_SUCCESS_URL || `${env.FRONTEND_ORIGIN}/auth/login`);
+  const expectedState = req.cookies?.[STATE_COOKIE];
+  res.clearCookie(STATE_COOKIE, { ...baseCookie(), sameSite: "lax", path: "/api/auth/google" });
+
   try {
-    const result = await authService.signupUser(req.body || {});
-    res.status(201).json(result);
-  } catch (error) {
-    next(error);
-  }
-};
-
-exports.me = async (req, res, next) => {
-  try {
-    const user = await authService.getCurrentUser(req.userId);
-    res.status(200).json({ user });
-  } catch (error) {
-    next(error);
-  }
-};
-
-exports.googleAuthStart = async (req, res, next) => {
-  try {
-    const authUrl = authService.getGoogleAuthUrl();
-    res.redirect(authUrl);
-  } catch (error) {
-    next(error);
-  }
-};
-
-exports.googleAuthCallback = async (req, res, next) => {
-  try {
-    const { code, error: providerError, mode } = req.query;
-
-    if (providerError) {
-      const error = new Error(`Google OAuth failed: ${providerError}`);
-      error.statusCode = 400;
-      throw error;
+    if (req.query.error) throw AppError.badRequest(`Google sign-in was cancelled (${req.query.error})`);
+    if (!authService.statesMatch(req.query.state, expectedState)) {
+      throw AppError.badRequest("Sign-in session expired, please try again");
     }
-
-    const result = await authService.loginWithGoogleCode(code);
-
-    if (mode === "json") {
-      res.status(200).json(result);
-      return;
-    }
-
-    const frontendSuccessUrl = process.env.FRONTEND_OAUTH_SUCCESS_URL || `${process.env.FRONTEND_ORIGIN || "http://localhost:3000"}/auth/login`;
-    const redirectUrl = new URL(frontendSuccessUrl);
-
-    redirectUrl.searchParams.set("token", result.token);
-    redirectUrl.searchParams.set("email", result.user.email);
-    redirectUrl.searchParams.set("username", result.user.username);
-    redirectUrl.searchParams.set("id", result.user.id);
-
-    res.redirect(redirectUrl.toString());
+    const loginCode = await authService.handleGoogleCallback(req.query.code);
+    frontendUrl.searchParams.set("code", loginCode);
   } catch (error) {
-    next(error);
+    req.log?.warn({ err: error.message }, "Google OAuth callback failed");
+    frontendUrl.searchParams.set("error", error.expose ? error.message : "Google sign-in failed");
   }
+  res.redirect(frontendUrl.toString());
 };
+
+exports.googleExchange = asyncHandler(async (req, res) => {
+  sendSession(res, await authService.exchangeLoginCode(req.body.code, ctx(req)));
+});

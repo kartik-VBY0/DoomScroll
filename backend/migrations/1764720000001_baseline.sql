@@ -1,3 +1,6 @@
+-- Up Migration
+-- Baseline: the schema that previously lived in src/config/schema.sql. Idempotent so
+-- existing databases can adopt migrations without changes.
 CREATE TABLE IF NOT EXISTS users (
   id BIGSERIAL PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
@@ -41,3 +44,17 @@ CREATE TABLE IF NOT EXISTS comments (
 CREATE INDEX IF NOT EXISTS idx_videos_created_at ON videos (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_likes_video_id ON likes (video_id);
 CREATE INDEX IF NOT EXISTS idx_comments_video_id ON comments (video_id);
+
+CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger AS $$
+BEGIN
+  NEW.updated_at = NOW();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Down Migration
+DROP FUNCTION IF EXISTS set_updated_at();
+DROP TABLE IF EXISTS comments;
+DROP TABLE IF EXISTS likes;
+DROP TABLE IF EXISTS videos;
+DROP TABLE IF EXISTS users;
